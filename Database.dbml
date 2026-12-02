@@ -1,0 +1,434 @@
+// =====================================================
+// Project: HotelERP Database Schema
+// Version: 0.8
+// Date: 2026-12-03
+// Description: Optimized for single-branch boutique hotels.
+// Shared by Laravel+React (walk-in + own website) and
+// Spring Boot + Swing (walk-in, Hibernate repository).
+// Changes vs 0.7: add reservation.idempotency_key with a
+// partial UNIQUE index; idempotency enforced by the database.
+// Constraint SQL that DBML cannot express lives in
+// Database-constraints.sql — migration MUST apply it.
+// =====================================================
+Project HotelERP {
+  database_type: "PostgreSQL"
+}
+
+/* =====================================================
+ * 1. AUTH MODULE (Phân hệ Xác thực & Phân quyền)
+ * ===================================================== */
+Table user {
+  id uuid [pk]
+  username varchar(50) [unique, note: 'Tên đăng nhập hệ thống']
+  password_hash text [note: 'Mật khẩu đã mã hóa (bcrypt/argon2)']
+  full_name varchar(100) [note: 'Họ và tên nhân viên']
+  email varchar(100)
+  phone varchar(20)
+  active boolean [default: true, note: 'Trạng thái hoạt động của tài khoản']
+  created_at timestamp [default: `now()`]
+  updated_at timestamp
+  Note: 'Lưu trữ tài khoản nhân viên (Lễ tân, Vệ sinh, Quản lý) đăng nhập hệ thống.'
+}
+
+Table role {
+  id uuid [pk]
+  code varchar(30) [unique, note: 'Mã vai trò hệ thống, ví dụ: RECEPTIONIST, HOUSEKEEPING, MANAGER']
+  name varchar(100) [note: 'Tên hiển thị vai trò']
+  Note: 'Danh mục các chức vụ/vai trò trong khách sạn để phân quyền.'
+}
+
+Table permission {
+  id uuid [pk]
+  code varchar(50) [unique, note: 'Mã quyền chi tiết, ví dụ: ROOM_CREATE, BOOKING_CHECKIN, INVOICE_VOID']
+  name varchar(100) [note: 'Mô tả chi tiết bằng ngôn ngữ tự nhiên về quyền']
+  Note: 'Danh mục tất cả các quyền hành động chi tiết có trong hệ thống.'
+}
+
+Table user_role {
+  user_id uuid [note: 'Liên kết tới bảng user']
+  role_id uuid [note: 'Liên kết tới bảng role']
+  indexes {
+    (user_id, role_id) [pk]
+  }
+  Note: 'Bảng trung gian thể hiện một nhân viên có thể đảm nhận một hoặc nhiều vai trò.'
+}
+
+Table role_permission {
+  role_id uuid [note: 'Liên kết tới bảng role']
+  permission_id uuid [note: 'Liên kết tới bảng permission']
+  indexes {
+    (role_id, permission_id) [pk]
+  }
+  Note: 'Bảng trung gian định nghĩa các quyền hạn cụ thể được gán cho từng vai trò.'
+}
+
+/* =====================================================
+ * 2. HOTEL MODULE (Phân hệ Cấu hình Khách sạn)
+ * ===================================================== */
+Table hotel {
+  id uuid [pk]
+  code varchar(20) [unique, note: 'Mã định danh duy nhất của chi nhánh khách sạn']
+  name varchar(150) [note: 'Tên khách sạn']
+  phone varchar(20)
+  email varchar(100)
+  address text
+  timezone varchar(50) [default: "Asia/Ho_Chi_Minh", note: 'Múi giờ vận hành (quan trọng khi tính ngày nhận/trả phòng)']
+  currency_code varchar(10) [default: "VND", note: 'Đơn vị tiền tệ chính']
+  vat_percent decimal(5,2) [default: 8.00, note: 'Thuế GTGT áp cho tiền phòng. 8% đến 31/12/2026 (NĐ 174/2025/NĐ-CP), 10% từ 01/01/2027. Mỗi đêm phòng lưu snapshot tại reservation_room.tax_amount. Dịch vụ dùng service.tax_percent riêng.']
+  created_at timestamp [default: `now()`]
+  updated_at timestamp
+  Note: 'Lưu trữ thông tin cấu hình cốt lõi của cơ sở khách sạn.'
+}
+
+/* =====================================================
+ * 3. ROOM MODULE (Phân hệ Kho phòng)
+ * ===================================================== */
+Table room_type {
+  id uuid [pk]
+  hotel_id uuid [note: 'Thuộc chi nhánh khách sạn nào']
+  code varchar(20) [note: 'Mã loại phòng, ví dụ: STD, DLX, SUP']
+  name varchar(100) [note: 'Tên loại phòng, ví dụ: Standard King, Deluxe Twin']
+  capacity int [note: 'Sức chứa người lớn tối đa mặc định']
+  base_price decimal(12,2) [note: 'Giá bán cơ sở cho một đêm, chưa áp dụng rule']
+  active boolean [default: true, note: 'Ngừng hoặc tiếp tục kinh doanh loại phòng này']
+  created_at timestamp [default: `now()`]
+  updated_at timestamp
+  created_by uuid [null]
+  indexes {
+    (hotel_id, code) [unique]
+  }
+  Note: 'Danh mục phân loại các nhóm phòng dựa trên cấu trúc giá và sức chứa.'
+}
+
+Table room {
+  id uuid [pk]
+  hotel_id uuid [note: 'Thuộc chi nhánh khách sạn nào']
+  room_type_id uuid [note: 'Thuộc loại phòng nào']
+  room_number varchar(20) [note: 'Số phòng hoặc tên phòng, ví dụ: 101, 204, VIP1']
+  floor int [note: 'Tầng chứa phòng (hỗ trợ sắp xếp sơ đồ phòng)']
+  status varchar(30) [default: 'AVAILABLE', note: 'Trạng thái vận hành: AVAILABLE, OCCUPIED, CLEANING, MAINTENANCE. RESERVED là trạng thái phái sinh — KHÔNG lưu trực tiếp vào cột này. UI tính từ reservation_room: nếu tồn tại bản ghi is_active=true cho ngày hiện tại hoặc tương lai thì hiển thị RESERVED ở tầng giao diện.']
+  max_occupancy int [note: 'Sức chứa tối đa tuyệt đối của phòng này']
+  maintenance_note text [note: 'Ghi chú lý do nếu phòng ở trạng thái bảo trì MAINTENANCE']
+  maintenance_until timestamp [note: 'Dự kiến bảo trì xong đến ngày nào']
+  active boolean [default: true]
+  created_at timestamp [default: `now()`]
+  updated_at timestamp
+  created_by uuid [null]
+  indexes {
+    (hotel_id, room_number) [unique]
+    (status)
+  }
+  Note: 'Danh sách các phòng vật lý thực tế có trong khách sạn. Lịch sử dọn phòng tra qua audit_log (record_type=room, action=UPDATE).'
+}
+
+/* =====================================================
+ * 4. CUSTOMER MODULE (Phân hệ Hồ sơ Khách hàng)
+ * ===================================================== */
+Table customer {
+  id uuid [pk]
+  code varchar(30) [unique, note: 'Mã khách hàng auto-gen bằng sequence — xem Database-constraints.sql']
+  full_name varchar(100) [note: 'Họ tên đầy đủ của người đại diện đặt phòng']
+  phone varchar(20) [note: 'Tra cứu theo SĐT (FR-05). Unique có điều kiện khi NOT NULL — xem Database-constraints.sql.']
+  email varchar(100)
+  address text
+  nationality varchar(50) [note: 'Quốc tịch, ví dụ: Vietnam, Korea']
+  passport_no varchar(50) [note: 'Số Hộ chiếu hoặc CMND/CCCD. Unique có điều kiện khi NOT NULL — xem Database-constraints.sql.']
+  date_of_birth date
+  created_at timestamp [default: `now()`]
+  updated_at timestamp
+  Note: 'Hồ sơ chủ booking (người chịu trách nhiệm thanh toán/liên hệ chính). Index phone/passport_no nằm trong Database-constraints.sql (partial unique khi NOT NULL).'
+}
+
+/* =====================================================
+ * 5. RESERVATION MODULE (Phân hệ Đặt phòng & Lưu trú)
+ * ===================================================== */
+Table reservation {
+  id uuid [pk]
+  code varchar(30) [unique, note: 'Mã đặt phòng hiển thị cho khách, ví dụ: RES26060001. Sinh bằng sequence — xem Database-constraints.sql.']
+  idempotency_key varchar(100) [null, note: 'Khóa idempotency do client sinh cho POST tạo reservation. Unique có điều kiện khi NOT NULL — gửi lại cùng key sẽ bị DB chặn bằng 23505, app trả lại reservation cũ. Web bắt buộc gửi; walk-in có thể để NULL.']
+  hotel_id uuid
+  customer_id uuid [note: 'ID người đại diện đặt phòng']
+  status varchar(30) [note: 'Vòng đời booking: PENDING, CONFIRMED, CHECKED_IN, CHECKED_OUT, CANCELLED. Walk-in và Web đều tạo thẳng CONFIRMED (không giữ phòng tạm). PENDING chỉ là trạng thái dự phòng cho kênh cần xác nhận tay.']
+  booking_source varchar(30) [default: 'WALK_IN', note: 'Nguồn đặt phòng: WALK_IN, PHONE, WEB, OTA']
+  check_in_date date [note: 'Ngày nhận phòng dự kiến trên kế hoạch']
+  check_out_date date [note: 'Ngày trả phòng dự kiến trên kế hoạch']
+  actual_check_in timestamp [note: 'Thời điểm thực tế Lễ tân nhấn Check-in tại quầy']
+  actual_check_out timestamp [note: 'Thời điểm thực tế Lễ tân nhấn Check-out tại quầy. App PHẢI kiểm tra invoice.status = PAID trước khi ghi giá trị này (UC-09).']
+  adult_count int [default: 1]
+  child_count int [default: 0]
+  total_room_amount decimal(12,2) [default: 0, note: 'Tổng tiền phòng CHƯA thuế = SUM(reservation_room.nightly_rate) WHERE is_active = true. Bắt buộc lọc is_active để không cộng trùng dòng đã đổi/hủy phòng. Thuế phòng tổng hợp vào invoice.tax_amount khi lập hóa đơn.']
+  total_service_amount decimal(12,2) [default: 0, note: 'Tổng tiền dịch vụ CHƯA thuế = SUM(quantity*unit_price) WHERE service_usage.status = ACTIVE. Thuế tổng hợp ghi riêng vào invoice.tax_amount.']
+  total_amount decimal(12,2) [default: 0, note: 'Tổng giá trị booking CHƯA thuế = total_room_amount + total_service_amount. KHÔNG bao gồm VAT — VAT chỉ cộng ở invoice.total_amount.']
+  special_request text [note: 'Yêu cầu đặc biệt từ khách (ví dụ: Phòng không hút thuốc, tầng cao)']
+  notes text [note: 'Ghi chú nội bộ của lễ tân']
+  cancelled_at timestamp [null, note: 'Thời điểm hủy booking. Chỉ cho phép hủy khi chưa check-in (actual_check_in IS NULL) — xem HotelERP.md §6.3.']
+  cancel_reason text [null, note: 'Lý do hủy booking — bắt buộc khi status = CANCELLED']
+  created_at timestamp [default: `now()`]
+  updated_at timestamp
+  created_by uuid [null]
+  indexes {
+    (idempotency_key) [note: 'PARTIAL UNIQUE — migration SQL tạo uq_reservation_idempotency ON reservation(idempotency_key) WHERE idempotency_key IS NOT NULL.']
+    (customer_id)
+    (check_in_date)
+    (status)
+    (hotel_id)
+  }
+  Note: 'Trái tim của hệ thống. Quản lý toàn bộ thông tin hợp đồng đặt phòng và lưu trú của khách.'
+}
+
+Table reservation_room {
+  id uuid [pk]
+  reservation_id uuid
+  room_type_id uuid [note: 'Loại phòng khách chọn mua (Luôn có để giữ chỗ ảo khi nâng cấp lên Web)']
+  room_id uuid [null, note: 'Số phòng vật lý thực tế được gán. Web tự gán phòng ngay khi đặt để partial unique chống overbooking; NULL chỉ dùng khi giữ chỗ theo loại phòng (không dùng ở MVP).']
+  stay_date date [note: 'Ngày lưu trú của đêm cụ thể đó (Ví dụ khách ở 2 đêm: dòng 1 là ngày 05/06, dòng 2 là ngày 06/06)']
+  nightly_rate decimal(12,2) [note: 'Giá phòng đêm đó CHƯA gồm thuế, sau khi đã qua Pricing Rule. Khi đổi phòng, dòng mới dùng giá của phòng MỚI theo ngày, không giữ giá phòng cũ — xem HotelERP.md §5.5.']
+  tax_amount decimal(12,2) [default: 0, note: 'Thuế GTGT của đêm phòng = nightly_rate × hotel.vat_percent. Lưu snapshot tại thời điểm gán phòng để tránh ảnh hưởng khi vat_percent thay đổi về sau.']
+  is_active boolean [default: true, note: 'FALSE khi hủy booking hoặc đổi phòng (swap). App phải set is_active=false thay vì xóa dòng để giữ audit trail. Index thực tế phải là partial unique trong migration SQL — xem note của index bên dưới.']
+  superseded_by uuid [null, note: 'ID bản ghi reservation_room mới thay thế khi đổi phòng. Bản ghi cũ KHÔNG xóa — giữ lại để audit lịch sử gán phòng. UNIQUE constraint nằm trong Database-constraints.sql (uq_reservation_room_superseded).']
+  indexes {
+    (room_id, stay_date) [note: 'PARTIAL INDEX — DBML không hỗ trợ cú pháp WHERE. Migration SQL phải tạo: CREATE UNIQUE INDEX uq_room_stay_active ON reservation_room(room_id, stay_date) WHERE is_active = true AND room_id IS NOT NULL. KHÔNG dùng plain unique ở đây — sẽ block tái bán phòng đã cancel.']
+    (reservation_id)
+  }
+  Note: 'Bảng chi tiết gán phòng và phân rã giá phòng theo từng đêm.'
+}
+
+Table reservation_guest {
+  id uuid [pk]
+  reservation_id uuid [note: 'Liên kết tới booking']
+  room_id uuid [null, note: 'Phòng khách thực tế lưu trú — bắt buộc khi booking có nhiều phòng']
+  full_name varchar(100) [note: 'Họ tên của người thực tế ở trong phòng']
+  passport_no varchar(50) [note: 'Số giấy tờ tùy thân của người ở để khai báo lưu trú']
+  nationality varchar(50)
+  date_of_birth date [null, note: 'Ngày sinh — phục vụ khai báo tạm trú']
+  gender varchar(10) [null, note: 'Giới tính: MALE | FEMALE | OTHER']
+  created_at timestamp [default: `now()`]
+  indexes {
+    (reservation_id)
+  }
+  Note: 'Danh sách tất cả những người thực tế đang lưu trú tại khách sạn (phục vụ việc khai báo tạm trú).'
+}
+
+/* =====================================================
+ * 6. PRICING MODULE (Phân hệ Cấu hình Giá động)
+ * ===================================================== */
+Table pricing_rule {
+  id uuid [pk]
+  hotel_id uuid
+  room_type_id uuid [null, note: 'Áp dụng rule cho loại phòng nào. NULL = rule toàn khách sạn.']
+  name varchar(150) [note: 'Tên quy tắc giá, ví dụ: Phụ thu cuối tuần, Khuyến mãi mùa dịch']
+  description text
+  priority int [default: 0, note: 'Chỉ dùng để sắp xếp hiển thị. Công thức giá là CỘNG DỒN, không phụ thuộc priority — xem HotelERP.md §5.3.']
+  active boolean [default: true]
+  start_date date [note: 'Ngày bắt đầu hiệu lực của rule']
+  end_date date [note: 'Ngày kết thúc hiệu lực của rule']
+  apply_mon boolean [default: false, note: 'Áp dụng thứ Hai']
+  apply_tue boolean [default: false, note: 'Áp dụng thứ Ba']
+  apply_wed boolean [default: false, note: 'Áp dụng thứ Tư']
+  apply_thu boolean [default: false, note: 'Áp dụng thứ Năm']
+  apply_fri boolean [default: false, note: 'Áp dụng thứ Sáu']
+  apply_sat boolean [default: false, note: 'Áp dụng thứ Bảy']
+  apply_sun boolean [default: false, note: 'Áp dụng Chủ Nhật']
+  min_nights int [default: 0, note: 'Điều kiện số đêm ở tối thiểu để được hưởng rule này']
+  max_nights int [null]
+  adjustment_type varchar(30) [note: 'Cách thức điều chỉnh giá: PERCENTAGE (theo %) | FIXED_AMOUNT (cộng tiền mặt)']
+  adjustment_value decimal(12,2) [note: 'Giá trị điều chỉnh, ví dụ: 20.00 cho 20% hoặc 100000.00 cho cộng thêm 100k. Với PERCENTAGE, âm = giảm giá.']
+  created_at timestamp [default: `now()`]
+  updated_at timestamp
+  created_by uuid [null]
+  Note: 'Lưu trữ các cấu hình thay đổi giá phòng tự động theo sự kiện, ngày lễ, ngày cuối tuần.'
+}
+
+/* =====================================================
+ * 7. SERVICE MODULE (Phân hệ Tiện ích & Dịch vụ phát sinh)
+ * ===================================================== */
+Table service {
+  id uuid [pk]
+  code varchar(20) [unique, note: 'Mã dịch vụ, ví dụ: LDY (laundry), MINIBAR_COKE']
+  name varchar(100) [note: 'Tên dịch vụ, mặt hàng']
+  price decimal(12,2) [note: 'Đơn giá bán niêm yết']
+  tax_percent decimal(5,2) [default: 0, note: 'Thuế suất VAT áp cho dịch vụ này (ví dụ: 10.00 cho 10%). Mặc định 0 chỉ dùng cho hàng không chịu thuế — dịch vụ chịu thuế PHẢI được cấu hình.']
+  active boolean [default: true]
+  created_at timestamp [default: `now()`]
+  updated_at timestamp
+  created_by uuid [null]
+  Note: 'Danh mục hàng hóa, dịch vụ phát sinh mà khách sạn cung cấp.'
+}
+
+Table service_usage {
+  id uuid [pk]
+  reservation_id uuid [note: 'Tính tiền dịch vụ này vào booking nào']
+  room_id uuid [null, note: 'Phòng sử dụng dịch vụ. NULL = áp cho cả booking. Bắt buộc điền khi booking có nhiều phòng để phân bổ chi phí chính xác.']
+  service_id uuid [note: 'Mặt hàng dịch vụ nào được dùng']
+  quantity decimal(10,2) [note: 'Số lượng tiêu thụ (Dùng decimal hỗ trợ các dịch vụ tính theo kg hoặc giờ)']
+  unit_price decimal(12,2) [note: 'Đơn giá bán thực tế tại thời điểm mua (Tránh bị ảnh hưởng nếu sau này bảng service đổi giá)']
+  tax_amount decimal(12,2) [default: 0, note: 'Tiền thuế tính riêng cho dòng này = quantity * unit_price * tax_percent']
+  total_amount decimal(12,2) [note: 'Thành tiền tổng của dòng = (quantity * unit_price) + tax_amount']
+  status varchar(20) [default: 'ACTIVE', note: 'ACTIVE | VOID. VOID thay cho DELETE để giữ audit trail và không làm lệch invoice đã lập.']
+  void_reason text [null, note: 'Lý do hủy dòng dịch vụ']
+  voided_at timestamp [null]
+  voided_by uuid [null]
+  created_at timestamp [default: `now()`, note: 'Thời điểm khách yêu cầu/sử dụng dịch vụ']
+  created_by uuid [null, note: 'Nhân viên ghi nhận dịch vụ']
+  indexes {
+    (reservation_id)
+    (room_id)
+    (service_id)
+  }
+  Note: 'Nhật ký ghi nhận chi tiết các dịch vụ phát sinh do khách sử dụng trong quá trình lưu trú.'
+}
+
+/* =====================================================
+ * 8. BILLING MODULE (Phân hệ Hóa đơn & Thu chi dòng tiền)
+ * ===================================================== */
+Table invoice {
+  id uuid [pk]
+  reservation_id uuid [note: 'Hóa đơn xuất cho đặt phòng nào. Mỗi reservation chỉ có tối đa 1 invoice không VOID — partial unique trong Database-constraints.sql.']
+  invoice_no varchar(50) [unique, note: 'Số hóa đơn quản lý tài chính công khai, ví dụ: INV-2026-00001. Sinh bằng sequence — xem Database-constraints.sql.']
+  status varchar(30) [note: 'Trạng thái hóa đơn: DRAFT, UNPAID, PARTIAL, PAID, VOID. Booking Web tạo invoice UNPAID ngay khi đặt để có chỗ gắn giao dịch cổng thanh toán.']
+  invoice_date timestamp [default: `now()`, note: 'Ngày giờ xuất hóa đơn chính thức']
+  due_date date [null, note: 'Hạn thanh toán (nếu có thỏa thuận công nợ)']
+  subtotal decimal(12,2) [note: 'Tổng tiền CHƯA thuế = SUM(reservation_room.nightly_rate WHERE is_active = true) + SUM(service_usage.quantity * service_usage.unit_price WHERE status = ACTIVE). Không cộng tax vào đây.']
+  tax_amount decimal(12,2) [default: 0, note: 'Tổng thuế GTGT = SUM(reservation_room.tax_amount WHERE is_active = true) + SUM(service_usage.tax_amount WHERE status = ACTIVE). Mức thuế phòng theo hotel.vat_percent (8% đến 31/12/2026, 10% từ 01/01/2027), dịch vụ theo service.tax_percent riêng.']
+  discount_amount decimal(12,2) [default: 0, note: 'Số tiền giảm trừ trực tiếp (Khuyến mãi phát sinh thêm tại quầy)']
+  paid_amount decimal(12,2) [default: 0, note: 'Số tiền thực tế khách ĐÃ thanh toán (net) = SUM(payment.amount) WHERE payment.status = SUCCESS. Refund có amount âm nên tự trừ; FAILED và REVERSED KHÔNG được cộng.']
+  total_amount decimal(12,2) [note: 'Số tiền khách PHẢI thanh toán cuối cùng = subtotal + tax_amount - discount_amount']
+  void_reason text [null, note: 'Lý do hủy hóa đơn — bắt buộc khi status = VOID']
+  voided_at timestamp [null]
+  voided_by uuid [null]
+  created_at timestamp [default: `now()`]
+  updated_at timestamp
+  created_by uuid [null, note: 'Nhân viên lập hóa đơn']
+  indexes {
+    (reservation_id)
+    (status)
+  }
+  Note: 'Chứng từ kế toán chính thức tổng hợp dòng tiền chi phí cuối cùng khi khách làm thủ tục checkout.'
+}
+
+Table payment {
+  id uuid [pk]
+  invoice_id uuid [note: 'Thanh toán/hoàn tiền cho hóa đơn nào']
+  type varchar(20) [default: 'PAYMENT', note: 'PAYMENT (thu tiền, amount > 0) | REFUND (hoàn tiền, amount < 0). Refund chỉ hợp lệ khi phòng chưa được sử dụng — app enforce theo HotelERP.md §6.3.']
+  payment_method varchar(30) [note: 'Phương thức thanh toán: CASH, CARD, BANK_TRANSFER, E_WALLET, ONLINE_GATEWAY']
+  amount decimal(12,2) [note: 'Số tiền giao dịch: PAYMENT > 0, REFUND < 0 (CHECK trong Database-constraints.sql)']
+  status varchar(30) [note: 'Trạng thái giao dịch: PENDING, SUCCESS, FAILED, REVERSED. PENDING = đã tạo giao dịch cổng, chờ webhook; PENDING KHÔNG cộng vào invoice.paid_amount.']
+  gateway varchar(20) [null, note: 'Cổng thanh toán online: VNPAY, MOMO. NULL với giao dịch tại quầy.']
+  gateway_txn_id varchar(100) [null, note: 'Mã giao dịch do cổng trả về. Unique có điều kiện khi NOT NULL để webhook gửi lại không tạo giao dịch thứ hai — xem Database-constraints.sql.']
+  reference_no varchar(100) [null, note: 'Mã tham chiếu ngân hàng/POS. Unique có điều kiện khi NOT NULL để chặn thu trùng — xem Database-constraints.sql.']
+  idempotency_key varchar(100) [null, note: 'Khóa idempotency do client sinh cho mỗi lần thu tiền. Unique có điều kiện khi NOT NULL — xem Database-constraints.sql.']
+  original_payment_id uuid [null, note: 'Với REFUND: trỏ về giao dịch thu tiền gốc']
+  refund_reason text [null, note: 'Lý do hoàn tiền — bắt buộc khi type = REFUND']
+  payment_date timestamp [default: `now()`]
+  created_at timestamp [default: `now()`]
+  updated_at timestamp
+  created_by uuid [null, note: 'Nhân viên thu tiền / duyệt hoàn tiền']
+  indexes {
+    (invoice_id)
+    (original_payment_id)
+  }
+  Note: 'Lưu trữ lịch sử chi tiết các lượt thanh toán/hoàn tiền (Hỗ trợ khách trả tiền nhiều lần/đặt cọc trước). Giao dịch online đi qua gateway = VNPAY/MOMO với status PENDING → SUCCESS/FAILED theo webhook.'
+}
+
+/* =====================================================
+ * 9. SYSTEM MODULE (Phân hệ Hệ thống & Bảo mật hệ thống)
+ * ===================================================== */
+Table audit_log {
+  id uuid [pk]
+  record_type varchar(50) [note: 'Tên bảng chịu tác động, ví dụ: reservation, room']
+  record_id uuid [note: 'Khóa chính ID của bản ghi bị tác động']
+  action varchar(20) [note: 'Hành động thao tác dữ liệu: INSERT, UPDATE, DELETE, CHECKIN, CHECKOUT, PAYMENT, REFUND, VOID']
+  old_data jsonb [null, note: 'Dữ liệu cũ trước khi sửa đổi (Dạng JSON, cực kỳ hữu ích để phục hồi lỗi)']
+  new_data jsonb [null, note: 'Dữ liệu mới sau khi cập nhật']
+  changed_by uuid [note: 'ID của tài khoản user nhân viên thực hiện thao tác này']
+  ip_address varchar(45) [note: 'Địa chỉ IP mạng của thiết bị thao tác']
+  user_agent text [note: 'Trình duyệt hoặc thông tin thiết bị phần cứng thực hiện']
+  changed_at timestamp [default: `now()`]
+  indexes {
+    (changed_at)
+    (changed_by)
+    (record_type, record_id)
+  }
+  Note: 'Hệ thống nhật ký bảo mật KHÔNG THỂ XÓA/SỬA — append-only được enforce bằng RULE trong Database-constraints.sql (NFR-05).'
+}
+
+/* =====================================================
+ * 10. BILLING LINE MODULE (Chi tiết dòng mục hóa đơn)
+ * ===================================================== */
+Table invoice_line {
+  id uuid [pk]
+  invoice_id uuid [note: 'Hóa đơn chứa dòng mục này']
+  line_type varchar(20) [note: 'Loại mục: ROOM (tiền phòng) | SERVICE (dịch vụ phát sinh)']
+  description varchar(255) [note: 'Mô tả hiển thị trên hóa đơn in, ví dụ: Phòng 101 - 05/06/2026, Minibar Coca-Cola']
+  reference_id uuid [null, note: 'ID bản ghi gốc: reservation_room.id (ROOM) hoặc service_usage.id (SERVICE). Polymorphic nên không đặt FK — app phải đảm bảo đúng bảng.']
+  quantity decimal(10,2) [default: 1]
+  unit_price decimal(12,2) [note: 'Đơn giá CHƯA thuế']
+  tax_amount decimal(12,2) [default: 0, note: 'Tiền thuế của dòng này']
+  total_amount decimal(12,2) [note: 'Thành tiền = (quantity × unit_price) + tax_amount']
+  sort_order int [default: 0, note: 'Thứ tự hiển thị trên hóa đơn in']
+  created_at timestamp [default: `now()`]
+  created_by uuid [null]
+  indexes {
+    (invoice_id)
+  }
+  Note: 'Các dòng mục chi tiết của hóa đơn — đủ dữ liệu để in hóa đơn itemized. Mỗi đêm phòng và mỗi dịch vụ là một dòng riêng. Giải quyết C-03: không có invoice_line thì không in được hóa đơn chi tiết.'
+}
+
+/* =====================================================
+ * FOREIGN KEYS BOUNDARIES (Ràng buộc toàn vẹn dữ liệu)
+ * ===================================================== */
+
+Ref: user_role.user_id > user.id [delete: cascade]
+Ref: user_role.role_id > role.id [delete: cascade]
+Ref: role_permission.role_id > role.id [delete: cascade]
+Ref: role_permission.permission_id > permission.id [delete: cascade]
+Ref: room_type.hotel_id > hotel.id
+Ref: room_type.created_by > user.id
+Ref: room.hotel_id > hotel.id
+Ref: room.room_type_id > room_type.id
+Ref: room.created_by > user.id
+Ref: reservation.hotel_id > hotel.id
+Ref: reservation.customer_id > customer.id
+Ref: reservation.created_by > user.id
+Ref: reservation_room.reservation_id > reservation.id [delete: cascade]
+Ref: reservation_room.room_type_id > room_type.id
+Ref: reservation_room.room_id > room.id
+Ref: reservation_guest.reservation_id > reservation.id [delete: cascade]
+Ref: reservation_guest.room_id > room.id
+Ref: pricing_rule.hotel_id > hotel.id
+Ref: pricing_rule.room_type_id > room_type.id
+Ref: pricing_rule.created_by > user.id
+Ref: service.created_by > user.id
+Ref: service_usage.reservation_id > reservation.id
+Ref: service_usage.service_id > service.id
+Ref: service_usage.room_id > room.id
+Ref: service_usage.created_by > user.id
+Ref: service_usage.voided_by > user.id
+Ref: invoice.reservation_id > reservation.id
+Ref: invoice.created_by > user.id
+Ref: invoice.voided_by > user.id
+Ref: payment.invoice_id > invoice.id
+Ref: payment.original_payment_id > payment.id
+Ref: payment.created_by > user.id
+Ref: audit_log.changed_by > user.id
+Ref: invoice_line.invoice_id > invoice.id [delete: cascade]
+Ref: invoice_line.created_by > user.id
+Ref: reservation_room.superseded_by > reservation_room.id
+
+/* =====================================================
+ * CONSTRAINT SPEC — DBML không diễn đạt được.
+ * Migration BẮT BUỘC chạy Database-constraints.sql.
+ * Tóm tắt:
+ *  - Partial unique: reservation_room(room_id, stay_date)
+ *    WHERE is_active = true AND room_id IS NOT NULL.
+ *  - Partial unique: invoice(reservation_id) WHERE status <> 'VOID'.
+ *  - Partial unique: reservation(idempotency_key),
+ *    payment(reference_no), payment(idempotency_key),
+ *    payment(gateway_txn_id) WHERE NOT NULL.
+ *  - CHECK: amount > 0, quantity > 0, discount_amount >= 0,
+ *    check_out_date > check_in_date, vat/tax percent 0..100.
+ *  - CHECK IN: các cột status/action/type.
+ *  - audit_log append-only: RULE chặn UPDATE/DELETE.
+ *  - Index hiệu năng: FK + audit_log + customer(phone/passport).
+ *  - Sequence sinh reservation.code, customer.code, invoice_no.
+ * ===================================================== */
