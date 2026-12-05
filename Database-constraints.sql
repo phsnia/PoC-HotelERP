@@ -79,7 +79,10 @@ ALTER TABLE invoice
   );
 
 ALTER TABLE reservation
-  ADD CONSTRAINT ck_reservation_dates CHECK (check_out_date > check_in_date),
+  ADD CONSTRAINT ck_reservation_dates CHECK (
+    (booking_type = 'HOURLY' AND check_out_date = check_in_date)
+    OR (booking_type <> 'HOURLY' AND check_out_date > check_in_date)
+  ),
   ADD CONSTRAINT ck_reservation_counts CHECK (adult_count >= 1 AND child_count >= 0),
   ADD CONSTRAINT ck_reservation_total_formula CHECK (
     total_amount = total_room_amount + total_service_amount

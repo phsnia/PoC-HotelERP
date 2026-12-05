@@ -1,0 +1,449 @@
+// use prisma-8
+// Schema: PMS v1.3 — 19 tables, converted from Database.dbml v0.8
+// Partial unique indexes (overbooking, invoice active, idempotency) are in
+// Database-constraints.sql — apply after migrations.
+
+// ─── Enums ────────────────────────────────────────────────────────────────────
+
+enum RoomStatus {
+  AVAILABLE
+  OCCUPIED
+  CLEANING
+  MAINTENANCE
+}
+
+enum ReservationStatus {
+  PENDING
+  CONFIRMED
+  CHECKED_IN
+  CHECKED_OUT
+  CANCELLED
+}
+
+enum BookingSource {
+  WALK_IN
+  PHONE
+  WEB
+  OTA
+}
+
+enum InvoiceStatus {
+  DRAFT
+  UNPAID
+  PARTIAL
+  PAID
+  VOID
+}
+
+enum PaymentType {
+  PAYMENT
+  REFUND
+}
+
+enum PaymentMethod {
+  CASH
+  CARD
+  BANK_TRANSFER
+  E_WALLET
+  ONLINE_GATEWAY
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCESS
+  FAILED
+  REVERSED
+}
+
+enum Gateway {
+  VNPAY
+  MOMO
+}
+
+enum ServiceUsageStatus {
+  ACTIVE
+  VOID
+}
+
+enum AdjustmentType {
+  PERCENTAGE
+  FIXED_AMOUNT
+}
+
+enum AuditAction {
+  INSERT
+  UPDATE
+  DELETE
+  CHECKIN
+  CHECKOUT
+  PAYMENT
+  REFUND
+  VOID
+}
+
+enum Gender {
+  MALE
+  FEMALE
+  OTHER
+}
+
+enum LineType {
+  ROOM
+  SERVICE
+}
+
+// ─── AUTH ─────────────────────────────────────────────────────────────────────
+
+model User {
+  id           String   @id @onCreate(uuid())
+  username     String   @unique
+  passwordHash String
+  fullName     String
+  email        String?
+  phone        String?
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now()) @onCreate(now())
+  updatedAt    temporal.UpdatedAt
+
+  userRoles    UserRole[]
+  reservations Reservation[]
+  invoices     Invoice[]
+  payments     Payment[]
+  auditLogs    AuditLog[]
+}
+
+model Role {
+  id   String @id @onCreate(uuid())
+  code String @unique
+  name String
+
+  userRoles       UserRole[]
+  rolePermissions RolePermission[]
+}
+
+model Permission {
+  id   String @id @onCreate(uuid())
+  code String @unique
+  name String
+
+  rolePermissions RolePermission[]
+}
+
+model UserRole {
+  userId String
+  roleId String
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@id([userId, roleId])
+}
+
+model RolePermission {
+  roleId       String
+  permissionId String
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+}
+
+// ─── HOTEL ────────────────────────────────────────────────────────────────────
+
+model Hotel {
+  id           String   @id @onCreate(uuid())
+  code         String   @unique
+  name         String
+  phone        String?
+  email        String?
+  address      String?
+  timezone     String   @default("Asia/Ho_Chi_Minh")
+  currencyCode String   @default("VND")
+  vatPercent   Decimal  @default(8.00)
+  createdAt    DateTime @default(now()) @onCreate(now())
+  updatedAt    temporal.UpdatedAt
+
+  roomTypes    RoomType[]
+  rooms        Room[]
+  reservations Reservation[]
+  pricingRules PricingRule[]
+}
+
+// ─── ROOM ─────────────────────────────────────────────────────────────────────
+
+model RoomType {
+  id        String   @id @onCreate(uuid())
+  hotelId   String
+  code      String
+  name      String
+  capacity  Int
+  basePrice Decimal
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now()) @onCreate(now())
+  updatedAt temporal.UpdatedAt
+
+  hotel            Hotel             @relation(fields: [hotelId], references: [id])
+  rooms            Room[]
+  pricingRules     PricingRule[]
+  reservationRooms ReservationRoom[]
+
+  @@unique([hotelId, code])
+}
+
+model Room {
+  id               String     @id @onCreate(uuid())
+  hotelId          String
+  roomTypeId       String
+  roomNumber       String
+  floor            Int?
+  status           RoomStatus @default(AVAILABLE)
+  maxOccupancy     Int?
+  maintenanceNote  String?
+  maintenanceUntil DateTime?
+  active           Boolean    @default(true)
+  createdAt        DateTime   @default(now()) @onCreate(now())
+  updatedAt        temporal.UpdatedAt
+
+  hotel             Hotel              @relation(fields: [hotelId], references: [id])
+  roomType          RoomType           @relation(fields: [roomTypeId], references: [id])
+  reservationRooms  ReservationRoom[]
+  reservationGuests ReservationGuest[]
+  serviceUsages     ServiceUsage[]
+
+  @@unique([hotelId, roomNumber])
+}
+
+// ─── CUSTOMER ─────────────────────────────────────────────────────────────────
+
+model Customer {
+  id          String    @id @onCreate(uuid())
+  code        String    @unique
+  fullName    String
+  phone       String?
+  email       String?
+  address     String?
+  nationality String?
+  passportNo  String?
+  dateOfBirth DateTime?
+  createdAt   DateTime  @default(now()) @onCreate(now())
+  updatedAt   temporal.UpdatedAt
+
+  reservations Reservation[]
+}
+
+// ─── RESERVATION ──────────────────────────────────────────────────────────────
+
+model Reservation {
+  id                 String            @id @onCreate(uuid())
+  code               String            @unique
+  idempotencyKey     String?
+  hotelId            String
+  customerId         String
+  status             ReservationStatus @default(CONFIRMED)
+  bookingSource      BookingSource     @default(WALK_IN)
+  checkInDate        DateTime
+  checkOutDate       DateTime
+  actualCheckIn      DateTime?
+  actualCheckOut     DateTime?
+  adultCount         Int               @default(1)
+  childCount         Int               @default(0)
+  totalRoomAmount    Decimal           @default(0)
+  totalServiceAmount Decimal           @default(0)
+  totalAmount        Decimal           @default(0)
+  specialRequest     String?
+  notes              String?
+  cancelledAt        DateTime?
+  cancelReason       String?
+  createdAt          DateTime          @default(now()) @onCreate(now())
+  updatedAt          temporal.UpdatedAt
+  createdById        String?
+
+  hotel             Hotel              @relation(fields: [hotelId], references: [id])
+  customer          Customer           @relation(fields: [customerId], references: [id])
+  createdBy         User?              @relation(fields: [createdById], references: [id])
+  reservationRooms  ReservationRoom[]
+  reservationGuests ReservationGuest[]
+  serviceUsages     ServiceUsage[]
+  invoices          Invoice[]
+}
+
+model ReservationRoom {
+  id             String   @id @onCreate(uuid())
+  reservationId  String
+  roomTypeId     String
+  roomId         String?
+  stayDate       DateTime
+  nightlyRate    Decimal
+  taxAmount      Decimal  @default(0)
+  isActive       Boolean  @default(true)
+  supersededById String?  @unique
+
+  reservation  Reservation      @relation(fields: [reservationId], references: [id], onDelete: Cascade)
+  roomType     RoomType         @relation(fields: [roomTypeId], references: [id])
+  room         Room?            @relation(fields: [roomId], references: [id])
+  supersededBy ReservationRoom? @relation("Superseded", fields: [supersededById], references: [id])
+  supersedes   ReservationRoom? @relation("Superseded")
+}
+
+model ReservationGuest {
+  id            String    @id @onCreate(uuid())
+  reservationId String
+  roomId        String?
+  fullName      String
+  passportNo    String?
+  nationality   String?
+  dateOfBirth   DateTime?
+  gender        Gender?
+  createdAt     DateTime  @default(now()) @onCreate(now())
+
+  reservation Reservation @relation(fields: [reservationId], references: [id], onDelete: Cascade)
+  room        Room?       @relation(fields: [roomId], references: [id])
+}
+
+// ─── PRICING ──────────────────────────────────────────────────────────────────
+
+model PricingRule {
+  id              String         @id @onCreate(uuid())
+  hotelId         String
+  roomTypeId      String?
+  name            String
+  description     String?
+  priority        Int            @default(0)
+  active          Boolean        @default(true)
+  startDate       DateTime
+  endDate         DateTime
+  applyMon        Boolean        @default(false)
+  applyTue        Boolean        @default(false)
+  applyWed        Boolean        @default(false)
+  applyThu        Boolean        @default(false)
+  applyFri        Boolean        @default(false)
+  applySat        Boolean        @default(false)
+  applySun        Boolean        @default(false)
+  minNights       Int            @default(0)
+  maxNights       Int?
+  adjustmentType  AdjustmentType
+  adjustmentValue Decimal
+  createdAt       DateTime       @default(now()) @onCreate(now())
+  updatedAt       temporal.UpdatedAt
+
+  hotel    Hotel     @relation(fields: [hotelId], references: [id])
+  roomType RoomType? @relation(fields: [roomTypeId], references: [id])
+}
+
+// ─── SERVICE ──────────────────────────────────────────────────────────────────
+
+model Service {
+  id         String   @id @onCreate(uuid())
+  code       String   @unique
+  name       String
+  price      Decimal
+  taxPercent Decimal  @default(0)
+  active     Boolean  @default(true)
+  createdAt  DateTime @default(now()) @onCreate(now())
+  updatedAt  temporal.UpdatedAt
+
+  serviceUsages ServiceUsage[]
+}
+
+model ServiceUsage {
+  id            String             @id @onCreate(uuid())
+  reservationId String
+  roomId        String?
+  serviceId     String
+  quantity      Decimal
+  unitPrice     Decimal
+  taxAmount     Decimal            @default(0)
+  totalAmount   Decimal
+  status        ServiceUsageStatus @default(ACTIVE)
+  voidReason    String?
+  voidedAt      DateTime?
+  createdAt     DateTime           @default(now()) @onCreate(now())
+
+  reservation Reservation @relation(fields: [reservationId], references: [id])
+  room        Room?       @relation(fields: [roomId], references: [id])
+  service     Service     @relation(fields: [serviceId], references: [id])
+}
+
+// ─── BILLING ──────────────────────────────────────────────────────────────────
+
+model Invoice {
+  id             String        @id @onCreate(uuid())
+  reservationId  String
+  invoiceNo      String        @unique
+  status         InvoiceStatus @default(UNPAID)
+  invoiceDate    DateTime      @default(now()) @onCreate(now())
+  dueDate        DateTime?
+  subtotal       Decimal
+  taxAmount      Decimal       @default(0)
+  discountAmount Decimal       @default(0)
+  paidAmount     Decimal       @default(0)
+  totalAmount    Decimal
+  voidReason     String?
+  voidedAt       DateTime?
+  createdAt      DateTime      @default(now()) @onCreate(now())
+  updatedAt      temporal.UpdatedAt
+  createdById    String?
+
+  reservation  Reservation   @relation(fields: [reservationId], references: [id])
+  createdBy    User?         @relation(fields: [createdById], references: [id])
+  invoiceLines InvoiceLine[]
+  payments     Payment[]
+}
+
+model InvoiceLine {
+  id          String   @id @onCreate(uuid())
+  invoiceId   String
+  lineType    LineType
+  description String
+  referenceId String?
+  quantity    Decimal  @default(1)
+  unitPrice   Decimal
+  taxAmount   Decimal  @default(0)
+  totalAmount Decimal
+  sortOrder   Int      @default(0)
+  createdAt   DateTime @default(now()) @onCreate(now())
+
+  invoice Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+}
+
+model Payment {
+  id                String        @id @onCreate(uuid())
+  invoiceId         String
+  type              PaymentType   @default(PAYMENT)
+  paymentMethod     PaymentMethod
+  amount            Decimal
+  status            PaymentStatus @default(SUCCESS)
+  gateway           Gateway?
+  gatewayTxnId      String?
+  referenceNo       String?
+  idempotencyKey    String?
+  originalPaymentId String?
+  refundReason      String?
+  paymentDate       DateTime      @default(now()) @onCreate(now())
+  createdAt         DateTime      @default(now()) @onCreate(now())
+  updatedAt         temporal.UpdatedAt
+  createdById       String?
+
+  invoice         Invoice   @relation(fields: [invoiceId], references: [id])
+  createdBy       User?     @relation(fields: [createdById], references: [id])
+  originalPayment Payment?  @relation("Refund", fields: [originalPaymentId], references: [id])
+  refunds         Payment[] @relation("Refund")
+}
+
+// ─── SYSTEM ───────────────────────────────────────────────────────────────────
+
+model AuditLog {
+  id          String      @id @onCreate(uuid())
+  recordType  String
+  recordId    String
+  action      AuditAction
+  oldData     Json?
+  newData     Json?
+  changedById String
+  ipAddress   String?
+  userAgent   String?
+  changedAt   DateTime    @default(now()) @onCreate(now())
+
+  changedBy User @relation(fields: [changedById], references: [id])
+}

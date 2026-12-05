@@ -1,4 +1,4 @@
-# TÀI LIỆU NGHIỆP VỤ & THIẾT KẾ HỆ THỐNG HotelERP
+# TÀI LIỆU NGHIỆP VỤ & THIẾT KẾ HỆ THỐNG PMS
 
 > **Phiên bản:** 1.3 · **Phạm vi:** Khách sạn Long Hậu — 1 chi nhánh, ~20 phòng
 > **Cấu trúc:** Phần I (nghiệp vụ) + Phần II (đặc tả & thiết kế kỹ thuật)
@@ -32,6 +32,7 @@ Khách sạn Long Hậu quy mô nhỏ:
 | Hạng mục | Thông tin |
 |---|---|
 | **Quy mô** | ~20 phòng, 1 chi nhánh |
+| **Loại hình** | Bán theo đêm (nightly) và theo giờ (hourly) |
 | **Nhân sự** | 1–2 lễ tân, 1 nhân viên vệ sinh |
 | **Kênh đặt** | Khách đến trực tiếp (walk-in). Tương lai tăng quy mô: tự chạy website |
 
@@ -87,7 +88,8 @@ Hỗ trợ vận hành hằng ngày:
 | **FR-03** | Room Type | Tạo, sửa, ngừng loại phòng. Thuộc tính: *Tên, sức chứa, giá cơ bản*. |
 | **FR-04** | Room | Tạo, sửa phòng. Theo dõi trạng thái: `AVAILABLE`, `OCCUPIED`, `CLEANING`, `MAINTENANCE` (lưu DB). `RESERVED` là trạng thái phái sinh từ reservation_room, không lưu trực tiếp vào DB. |
 | **FR-05** | Customer | Tạo, sửa, tra cứu khách. Thuộc tính: *Họ tên, điện thoại, email, quốc tịch, passport*. |
-| **FR-06** | Reservation | Tạo, sửa, hủy, tra cứu đặt phòng. Chỉ hủy khi chưa check-in; hoàn tiền theo §6.3. Thuộc tính: *Khách, ngày đến, ngày đi, số khách, nguồn đặt*. |
+| **FR-06** | Reservation | Tạo, sửa, hủy, tra cứu đặt phòng (nightly hoặc hourly). Chỉ hủy khi chưa check-in; hoàn tiền theo §6.3. Thuộc tính: *Khách, loại booking (NIGHTLY/HOURLY), ngày đến, ngày đi, số khách, nguồn đặt*. |
+| **FR-18** | Hourly Booking | Đặt phòng theo giờ: giá thang bậc (gói giờ đầu + giờ thêm), cap ở giá đêm. Chỉ bán giờ trước 21h. Cùng phòng có thể bán giờ rồi bán đêm trong ngày (quay vòng sau 30–45 phút dọn). |
 | **FR-07** | Assign Room | Gán phòng cho booking, check phòng trống, chặn overbooking. |
 | **FR-08** | Check-In | Thực hiện check-in, lưu `actual_check_in`, đổi phòng sang `OCCUPIED`. |
 | **FR-09** | In-house Guest | Khai báo danh sách người ở thực tế, passport, quốc tịch. |
@@ -325,7 +327,7 @@ Bao gồm các module lõi:
 
 ```mermaid
 flowchart LR
-    ERP["HotelERP"]
+    ERP["PMS"]
 
     ERP --> AUTH["AUTH"]
     ERP --> HOTEL["HOTEL"]
@@ -400,7 +402,7 @@ flowchart TD
 | Thực thể | Thuộc tính |
 |---|---|
 | **Hotel** | Tên, mã định danh, địa chỉ, điện thoại, email, múi giờ (`Asia/Ho_Chi_Minh`), tiền tệ (`VND`), thuế GTGT phòng (`vat_percent`). |
-| **Room Type** | Tên (Standard, Deluxe, Family, Suite), sức chứa, giá cơ bản (Base Rate). |
+| **Room Type** | Tên (Standard, Deluxe, Family, Suite), sức chứa, giá cơ bản (Base Rate), giá gói giờ đầu (`hourly_block_price`), giờ thêm (`hourly_extra_price`), số giờ gói đầu (`hourly_block_hours`, mặc định 2). |
 | **Room** | Gắn liền với một Room Type cụ thể. Ví dụ số phòng: 101, 102, 201... |
 
 ### 5.2 Sơ đồ vòng đời trạng thái phòng (Room Status Lifecycle)
@@ -444,6 +446,23 @@ Nhiều rule trùng ngày được **cộng dồn**. `priority` chỉ dùng đ�
 | Ở dài ngày | ≥ 5 đêm | −10% |
 
 **Kiểu tăng giảm:** theo phần trăm (`%`) hoặc số tiền cố định (`VND`).
+
+#### Giá theo giờ (Hourly Pricing)
+
+Giá theo giờ dùng **thang bậc lũy tiến giảm dần**, không đi qua pricing rule:
+
+| Thành phần | Nguồn | Ví dụ |
+|---|---|---|
+| Gói giờ đầu | `room_type.hourly_block_price` × 1 | 2h đầu = 100.000 |
+| Giờ thêm | `room_type.hourly_extra_price` × (giờ − `hourly_block_hours`) | Giờ 3 trở đi: 30.000/h |
+| **Cap** | Nếu tổng hourly ≥ giá đêm (base_price + pricing rule) → tính bằng giá đêm | 5h = 190k nhưng giá đêm = 180k → tính 180k |
+
+Số giờ = `CEIL((actual_check_out − actual_check_in) / 1 giờ)`. Dưới gói đầu vẫn trả đủ gói.
+
+**Quy tắc vận hành:**
+- Chỉ bán giờ trước **21:00**. Sau 21h chỉ bán đêm (qua đêm).
+- Khách ở giờ lấn sang sau 22–23h → chuyển sang tính giá đêm (nhân viên quyết định).
+- Cùng phòng có thể bán giờ → dọn 30–45 phút → bán đêm hoặc giờ tiếp trong ngày.
 
 ### 5.4 Sơ đồ vòng đời đặt phòng (Reservation Lifecycle)
 
@@ -503,6 +522,17 @@ Gom toàn bộ chi phí trong thời gian khách ở.
 
 > VAT phòng: 8% đến 31/12/2026 (NĐ 174/2025/NĐ-CP), 10% từ 01/01/2027. VAT dịch vụ theo `service.tax_percent`. Hóa đơn in theo từng dòng `invoice_line` (mỗi đêm phòng / mỗi dịch vụ một dòng).
 
+**Ví dụ hóa đơn theo giờ:**
+
+| Khoản mục | Số tiền (VND) |
+|---|---:|
+| Phòng Standard — 3 giờ (gói 2h: 100k + 1h thêm: 30k) | 130.000 |
+| Mini Bar | 50.000 |
+| **Tạm tính** | **180.000** |
+| VAT phòng (8%) | 10.400 |
+| VAT dịch vụ (10%) | 5.000 |
+| **Tổng tiền** | **195.400** |
+
 **Trạng thái hóa đơn:** `DRAFT`, `UNPAID`, `PARTIAL`, `PAID`, `VOID`.
 
 | Trạng thái | Ý nghĩa |
@@ -544,7 +574,57 @@ Hủy booking phải set `is_active = false` cho toàn bộ `reservation_room` �
 
 ## 7. Nguyên tắc phát triển hệ thống
 
-### Không làm ở giai đoạn MVP (chống over-engineering)
+### 7.1 Nguyên tắc truy vấn dữ liệu (Data Access)
+
+#### ORM vs Raw SQL — hybrid approach
+
+| Dùng ORM | Dùng Raw SQL |
+|---|---|
+| `INSERT` — tạo entity | `SELECT` — list, search, filter, pagination |
+| `UPDATE` — patch fields | `SELECT` với JOIN, subquery, aggregation |
+| `UPDATE` — soft delete (set status/flag) | Business logic đa bảng (create reservation + rooms + invoice) |
+| | State transitions có side effects (checkIn, checkOut, cancel) |
+
+**Lý do:** Write operations hưởng lợi từ type safety và validation của ORM. Read operations cần flexibility, tối ưu JOIN và tránh N+1 — raw SQL kiểm soát tốt hơn.
+
+#### Chống N+1 Query
+
+**N+1 là gì:** Lấy danh sách N bản ghi (1 query), rồi với mỗi bản ghi lại query thêm bảng liên quan (N queries). Ví dụ: lấy 20 reservation rồi loop query rooms cho từng cái = 21 queries thay vì 1.
+
+**Nguyên tắc:**
+
+| # | Quy tắc | Ví dụ |
+|---|---|---|
+| 1 | **List endpoint không trả nested relation** | `GET /reservations` trả flat — không kèm rooms/services/invoices |
+| 2 | **Detail endpoint dùng separate queries, không loop** | `GET /reservations/:id` chạy 4 queries cố định (reservation + rooms + services + invoices), không phải 1 + N |
+| 3 | **Dùng JOIN khi cần 1 field từ bảng liên quan** | `SELECT r.*, c.full_name FROM reservation r JOIN customer c ON ...` — không query customer riêng |
+| 4 | **Aggregate tại DB, không tại app** | `SUM(nightly_rate)`, `COUNT(*)`, `array_agg(r.code)` — không fetch rồi reduce |
+| 5 | **ORM: luôn khai báo eager/select rõ ràng** | Hibernate: `@EntityGraph` hoặc `JOIN FETCH`. Prisma: `include {}`. Không dùng lazy loading ngầm |
+| 6 | **Pagination query = 2 queries max** | `COUNT(*) + SELECT ... LIMIT OFFSET` — không thêm query nào khác |
+
+**Pattern đúng cho detail endpoint:**
+
+```
+GET /reservations/:id
+  Query 1: SELECT reservation JOIN customer        → 1 row
+  Query 2: SELECT reservation_room WHERE res_id    → N rows (flat)
+  Query 3: SELECT service_usage WHERE res_id       → M rows (flat)
+  Query 4: SELECT invoice WHERE res_id             → K rows (flat)
+  Tổng: 4 queries cố định, bất kể data size
+```
+
+**Anti-pattern (N+1):**
+
+```
+❌ const reservations = await findAll();           // 1 query
+   for (const r of reservations) {
+     r.rooms = await findRoomsByReservation(r.id); // N queries
+   }
+```
+
+**Kiểm tra N+1:** Bật query logging (`log_statement = 'all'` trong PostgreSQL hoặc ORM debug mode). Nếu một request sinh > 10 queries → review lại.
+
+### 7.2 Không làm ở giai đoạn MVP (chống over-engineering)
 
 - Workflow Engine
 - Metadata Engine
@@ -554,7 +634,7 @@ Hủy booking phải set `is_active = false` cho toàn bộ `reservation_room` �
 - Loyalty System
 - Channel Manager
 
-### Module mở rộng sau này (Post-MVP)
+### 7.3 Module mở rộng sau này (Post-MVP)
 
 - Phân hệ dọn phòng chuyên sâu
 - Tích hợp API sàn OTA
@@ -675,6 +755,11 @@ Chuyển các yêu cầu nghiệp vụ ở Phần I thành đặc tả **kiểm 
 | BR-25 | Webhook idempotent | `gateway_txn_id` duy nhất; PENDING không cộng `paid_amount` | Thu trùng / sai công nợ | DB + App |
 | BR-26 | Web không giữ phòng tạm | Tạo booking là gán phòng vật lý ngay, status CONFIRMED | Overbooking / phòng treo | App |
 | BR-27 | Idempotency tạo reservation | `reservation.idempotency_key` duy nhất khi NOT NULL | Tạo trùng booking | DB |
+| BR-28 | Hourly chỉ trước 21h | `booking_type = HOURLY` và `created_at` trước 21:00 (timezone KS) | Từ chối tạo booking giờ | App |
+| BR-29 | Hourly cùng ngày | `booking_type = HOURLY` ⇒ `check_in_date = check_out_date` | Từ chối | App |
+| BR-30 | Hourly cap ở giá đêm | Tổng giờ ≥ giá đêm → tính bằng giá đêm | Tính sai giá | App |
+| BR-31 | Hourly giá thang bậc | `hourly_block_price` + `hourly_extra_price × (giờ − block_hours)` | Tính sai giá | App |
+| BR-32 | Quay vòng phòng | Cùng phòng có thể bán hourly rồi nightly trong ngày (phòng AVAILABLE sau dọn) | Mất doanh thu | App |
 
 ### 8.5 Quy tắc kiểm tra dữ liệu
 
@@ -702,6 +787,10 @@ Chuyển các yêu cầu nghiệp vụ ở Phần I thành đặc tả **kiểm 
 | `service_usage.status` | ACTIVE, VOID | SVC_002 | DB + App |
 | `service_usage.void_reason` | Bắt buộc khi VOID | SVC_003 | DB + App |
 | `room_type.base_price` | > 0 | ROOM_001 | DB + App |
+| `room_type.hourly_block_price` | > 0 khi NOT NULL | ROOM_006 | DB + App |
+| `room_type.hourly_extra_price` | > 0 khi NOT NULL | ROOM_007 | DB + App |
+| `room_type.hourly_block_hours` | 1–4 | ROOM_008 | DB + App |
+| `reservation.booking_type` | NIGHTLY, HOURLY | RES_007 | DB + App |
 | `room_type.capacity` | > 0 | ROOM_003 | DB + App |
 | `service.price` | > 0 | SVC_004 | DB + App |
 | `reservation_room.nightly_rate` | ≥ 0 | ROOM_004 | DB + App |
@@ -914,7 +1003,7 @@ Feature: Đặt online và thanh toán cổng
 
 ```mermaid
 flowchart LR
-    LT["Lễ tân"] --> PMS["HotelERP"]
+    LT["Lễ tân"] --> PMS["PMS"]
     HK["Housekeeping"] --> PMS
     QL["Quản lý"] --> PMS
     KH["Khách online (guest)"] --> WEB["Website khách sạn"]
@@ -1651,15 +1740,15 @@ flowchart LR
 
 ### 11.15 Quyết định kiến trúc (ADR)
 
-| ADR | Quyết định | Lý do |
-|---|---|---|
-| ADR-01 | Modular monolith | 20 phòng, tránh over-engineering |
+| ADR    | Quyết định               | Lý do                                |
+| ------ | ------------------------ | ------------------------------------ |
+| ADR-01 | Modular monolith         | 20 phòng, tránh over-engineering     |
 | ADR-02 | Ràng buộc tài chính ở DB | chống sai tiền khi có client thứ hai |
-| ADR-03 | Snapshot giá/thuế | hóa đơn cũ không đổi |
-| ADR-04 | Void thay vì xóa | audit + đối soát |
-| ADR-05 | Audit append-only | NFR-05 |
-| ADR-06 | Refund bằng payment âm | ít bảng, dễ đối soát |
-| ADR-07 | Chưa có policy engine | MVP chỉ 1 chính sách |
+| ADR-03 | Snapshot giá/thuế        | hóa đơn cũ không đổi                 |
+| ADR-04 | Void thay vì xóa         | audit + đối soát                     |
+| ADR-05 | Audit append-only        | NFR-05                               |
+| ADR-06 | Refund bằng payment âm   | ít bảng, dễ đối soát                 |
+| ADR-07 | Chưa có policy engine    | MVP chỉ 1 chính sách                 |
 
 ---
 
@@ -1723,439 +1812,14 @@ flowchart LR
 | `REFUND_NOT_ALLOWED` | 422 | Không đủ điều kiện hoàn |
 | `INTERNAL_ERROR` | 500 | Lỗi không mong đợi |
 
-### 12.3 Danh mục endpoint
+### 12.3 API spec
 
-#### PUBLIC / WEB (không cần đăng nhập)
+Chi tiết từng endpoint (path, request/response schema, mã lỗi, phân trang, ví dụ) được sinh từ code và xem tại:
 
-| Method | Path | Quyền | Mô tả |
-|---|---|---|---|
-| GET | `/public/room-types` | public | Loại phòng + giá công khai |
-| GET | `/public/availability` | public | Phòng trống theo ngày |
-| POST | `/public/reservations` | public | Đặt online (guest); tự gán phòng, tạo invoice UNPAID |
-| GET | `/public/reservations/{code}?phone=...` | public | Tra booking bằng mã + SĐT (phone là query param bắt buộc) |
-| POST | `/public/reservations/{code}/cancel` | public | Khách tự hủy khi chưa dùng phòng (body gửi `phone` + `reason`) |
-| POST | `/public/invoices/{id}/gateway` | public | Tạo payment PENDING + URL VNPay/MoMo |
-| POST | `/webhooks/payments/{provider}` | public (chữ ký) | Nhận kết quả từ cổng |
+- **Swagger UI:** `/api/docs` (dev/staging)
+- **OpenAPI JSON:** sinh tự động từ `@nestjs/swagger` decorator + DTO
 
-> `POST /public/reservations` trả kèm `invoice_id` để client gọi bước thanh toán. Không có tài khoản, không có refresh token cho khách.
-
-#### AUTH
-
-| Method | Path | Quyền | Mô tả |
-|---|---|---|---|
-| POST | `/auth/login` | public | Đăng nhập |
-| POST | `/auth/refresh` | public | Lấy access token mới |
-| POST | `/auth/logout` | đã đăng nhập | Thu hồi refresh token |
-| GET | `/auth/me` | đã đăng nhập | Thông tin user hiện tại |
-| GET | `/users` | MANAGER | Danh sách user |
-| POST | `/users` | MANAGER | Tạo user |
-| PATCH | `/users/{id}` | MANAGER | Sửa user/role |
-| GET | `/roles` | MANAGER | Danh sách role |
-
-#### HOTEL / ROOM
-
-| Method | Path | Quyền | Mô tả |
-|---|---|---|---|
-| GET | `/hotel` | đã đăng nhập | Thông tin khách sạn |
-| PUT | `/hotel` | MANAGER | Cập nhật cấu hình/thuế |
-| GET | `/room-types` | đã đăng nhập | Danh sách loại phòng |
-| POST | `/room-types` | MANAGER | Tạo loại phòng |
-| PATCH | `/room-types/{id}` | MANAGER | Sửa/ngừng loại phòng |
-| GET | `/rooms` | đã đăng nhập | Danh sách phòng + trạng thái |
-| POST | `/rooms` | MANAGER | Tạo phòng |
-| PATCH | `/rooms/{id}` | MANAGER | Sửa phòng |
-| PATCH | `/rooms/{id}/status` | Lễ tân/Manager | Đổi trạng thái vật lý |
-| GET | `/rooms/availability` | Lễ tân | Phòng trống theo ngày |
-| GET | `/housekeeping/rooms` | Housekeeping | Danh sách cần dọn |
-| POST | `/rooms/{id}/cleaning/complete` | Housekeeping | CLEANING → AVAILABLE |
-
-#### CUSTOMER
-
-| Method | Path | Quyền | Mô tả |
-|---|---|---|---|
-| GET | `/customers` | Lễ tân | Tìm theo tên/SĐT/passport |
-| POST | `/customers` | Lễ tân | Tạo khách |
-| GET | `/customers/{id}` | Lễ tân | Chi tiết |
-| PATCH | `/customers/{id}` | Lễ tân | Sửa |
-
-#### RESERVATION
-
-| Method | Path | Quyền | Mô tả |
-|---|---|---|---|
-| GET | `/reservations` | Lễ tân | Danh sách/lọc |
-| POST | `/reservations` | Lễ tân | Tạo booking (walk-in/phone) |
-| GET | `/reservations/{id}` | Lễ tân | Chi tiết + room-nights + guests |
-| PATCH | `/reservations/{id}` | Lễ tân | Sửa khi chưa check-in |
-| POST | `/reservations/{id}/cancel` | Lễ tân | Hủy booking |
-| POST | `/reservations/{id}/assign-room` | Lễ tân | Gán phòng |
-| POST | `/reservations/{id}/check-in` | Lễ tân | Check-in |
-| POST | `/reservations/{id}/check-out` | Lễ tân | Check-out |
-| POST | `/reservations/{id}/move-room` | Lễ tân | Đổi phòng |
-| GET | `/reservations/{id}/guests` | Lễ tân | Khách lưu trú |
-| POST | `/reservations/{id}/guests` | Lễ tân | Thêm khách lưu trú |
-| GET | `/reservations/{id}/services` | Lễ tân | Dịch vụ đã dùng |
-| POST | `/reservations/{id}/services` | Lễ tân | Ghi dịch vụ |
-| POST | `/service-usages/{id}/void` | Lễ tân | Void dịch vụ |
-
-#### PRICING / SERVICE
-
-| Method | Path | Quyền | Mô tả |
-|---|---|---|---|
-| GET | `/pricing-rules` | Manager/Lễ tân xem | Danh sách rule |
-| POST | `/pricing-rules` | MANAGER | Tạo rule |
-| PATCH | `/pricing-rules/{id}` | MANAGER | Sửa/ngừng rule |
-| GET | `/pricing/quote` | Lễ tân | Báo giá theo ngày |
-| GET | `/services` | Lễ tân | Danh mục dịch vụ |
-| POST | `/services` | MANAGER | Tạo dịch vụ |
-| PATCH | `/services/{id}` | MANAGER | Sửa/ngừng dịch vụ |
-
-#### BILLING
-
-| Method | Path | Quyền | Mô tả |
-|---|---|---|---|
-| POST | `/reservations/{id}/invoice` | Lễ tân | Lập hoặc tính lại hóa đơn active |
-| GET | `/invoices` | Lễ tân | Danh sách/công nợ |
-| GET | `/invoices/{id}` | Lễ tân | Chi tiết + lines + payments |
-| POST | `/invoices/{id}/void` | Manager | Void hóa đơn |
-| POST | `/invoices/{id}/payments` | Lễ tân | Thu tiền |
-| GET | `/invoices/{id}/payments` | Lễ tân | Lịch sử thu/hoàn |
-| POST | `/payments/{id}/refund` | Manager | Hoàn tiền |
-
-#### SYSTEM
-
-| Method | Path | Quyền | Mô tả |
-|---|---|---|---|
-| GET | `/audit-logs` | MANAGER | Tra audit |
-| GET | `/health` | public | Health check |
-
-### 12.4 Ví dụ request/response
-
-**Đặt online (guest)**
-
-```http
-POST /api/v1/public/reservations
-Idempotency-Key: 3c9e...
-Content-Type: application/json
-
-{
-  "room_type_id": "...",
-  "check_in_date": "2026-06-05",
-  "check_out_date": "2026-06-07",
-  "adult_count": 2,
-  "child_count": 0,
-  "full_name": "Trần B",
-  "phone": "0901234567",
-  "email": "b@example.com",
-  "special_request": "Tầng cao"
-}
-```
-
-```json
-{
-  "code": "RES26060002",
-  "status": "CONFIRMED",
-  "booking_source": "WEB",
-  "total_amount": 1600000,
-  "invoice_id": "...",
-  "invoice_status": "UNPAID",
-  "room_nights": [
-    { "stay_date": "2026-06-05", "room_number": "102", "nightly_rate": 800000 }
-  ]
-}
-```
-
-**Tạo giao dịch cổng thanh toán**
-
-```http
-POST /api/v1/public/invoices/{id}/gateway
-Idempotency-Key: 5d1f...
-Content-Type: application/json
-
-{ "gateway": "VNPAY" }
-```
-
-```json
-{
-  "payment_id": "...",
-  "status": "PENDING",
-  "gateway": "VNPAY",
-  "payment_url": "https://sandbox.vnpayment.vn/..."
-}
-```
-
-**Webhook cổng**
-
-```http
-POST /api/v1/webhooks/payments/vnpay
-X-Signature: <hmac>
-
-{
-  "gateway_txn_id": "VNP-123456",
-  "order_ref": "INV-2026-00001",
-  "amount": 1600000,
-  "status": "SUCCESS"
-}
-```
-
-```json
-{ "received": true }
-```
-
-**Đăng nhập**
-
-```http
-POST /api/v1/auth/login
-Content-Type: application/json
-
-{ "username": "letan01", "password": "********" }
-```
-
-```json
-{
-  "access_token": "eyJ...",
-  "refresh_token": "eyJ...",
-  "expires_in": 900,
-  "user": { "id": "...", "full_name": "Nguyễn A", "roles": ["RECEPTIONIST"] }
-}
-```
-
-**Tạo booking walk-in**
-
-```http
-POST /api/v1/reservations
-Authorization: Bearer <token>
-Idempotency-Key: 7f1c2e3a-...
-Content-Type: application/json
-
-{
-  "customer_id": "...",
-  "booking_source": "WALK_IN",
-  "check_in_date": "2026-06-05",
-  "check_out_date": "2026-06-07",
-  "adult_count": 2,
-  "child_count": 0,
-  "room_type_id": "...",
-  "room_id": "..."
-}
-```
-
-```json
-{
-  "id": "...",
-  "code": "RES26060001",
-  "status": "CONFIRMED",
-  "total_room_amount": 1600000,
-  "room_nights": [
-    { "stay_date": "2026-06-05", "nightly_rate": 800000, "tax_amount": 64000 },
-    { "stay_date": "2026-06-06", "nightly_rate": 800000, "tax_amount": 64000 }
-  ]
-}
-```
-
-**Báo giá**
-
-```http
-GET /api/v1/pricing/quote?room_type_id=...&check_in=2026-06-05&check_out=2026-06-07
-```
-
-```json
-{
-  "nights": [
-    { "date": "2026-06-05", "base_price": 800000, "adjustments": [], "final_price": 800000 },
-    { "date": "2026-06-06", "base_price": 800000, "adjustments": [{ "name": "Cuối tuần", "percent": 20 }], "final_price": 960000 }
-  ],
-  "total_before_tax": 1760000
-}
-```
-
-**Check-in**
-
-```http
-POST /api/v1/reservations/{id}/check-in
-Authorization: Bearer <token>
-```
-
-```json
-{
-  "id": "...",
-  "status": "CHECKED_IN",
-  "actual_check_in": "2026-06-05T14:30:00+07:00",
-  "rooms": [{ "room_id": "...", "room_number": "101", "status": "OCCUPIED" }]
-}
-```
-
-**Ghi dịch vụ**
-
-```http
-POST /api/v1/reservations/{id}/services
-Content-Type: application/json
-
-{ "service_id": "...", "room_id": "...", "quantity": 2 }
-```
-
-```json
-{
-  "id": "...",
-  "service_id": "...",
-  "quantity": 2,
-  "unit_price": 40000,
-  "tax_amount": 8000,
-  "total_amount": 88000,
-  "status": "ACTIVE"
-}
-```
-
-**Lập hóa đơn**
-
-```http
-POST /api/v1/reservations/{id}/invoice
-Content-Type: application/json
-
-{ "discount_amount": 0 }
-```
-
-```json
-{
-  "id": "...",
-  "invoice_no": "INV-2026-00001",
-  "status": "UNPAID",
-  "subtotal": 3300000,
-  "tax_amount": 270000,
-  "discount_amount": 0,
-  "paid_amount": 0,
-  "total_amount": 3570000,
-  "lines": [
-    { "line_type": "ROOM", "description": "Phòng 101 - 05/06/2026", "quantity": 1, "unit_price": 800000, "tax_amount": 64000, "total_amount": 864000 },
-    { "line_type": "SERVICE", "description": "Suất cơm", "quantity": 2, "unit_price": 40000, "tax_amount": 8000, "total_amount": 88000 }
-  ]
-}
-```
-
-**Thu tiền**
-
-```http
-POST /api/v1/invoices/{id}/payments
-Idempotency-Key: 9a2b...
-Content-Type: application/json
-
-{ "amount": 1000000, "payment_method": "CASH", "reference_no": null }
-```
-
-```json
-{
-  "id": "...",
-  "invoice_id": "...",
-  "type": "PAYMENT",
-  "amount": 1000000,
-  "status": "SUCCESS",
-  "invoice": { "paid_amount": 1000000, "status": "PARTIAL" }
-}
-```
-
-**Hủy booking + hoàn tiền**
-
-```http
-POST /api/v1/reservations/{id}/cancel
-Content-Type: application/json
-
-{ "reason": "Khách đổi kế hoạch" }
-```
-
-```json
-{
-  "id": "...",
-  "status": "CANCELLED",
-  "cancelled_at": "2026-06-04T10:00:00+07:00",
-  "released_room_nights": 2
-}
-```
-
-```http
-POST /api/v1/payments/{id}/refund
-Content-Type: application/json
-
-{ "amount": 1000000, "reason": "Hủy trước khi sử dụng phòng" }
-```
-
-```json
-{
-  "id": "...",
-  "type": "REFUND",
-  "amount": -1000000,
-  "status": "SUCCESS",
-  "original_payment_id": "...",
-  "invoice": { "paid_amount": 0, "status": "UNPAID" }
-}
-```
-
-**Đổi phòng**
-
-```http
-POST /api/v1/reservations/{id}/move-room
-Content-Type: application/json
-
-{ "from_room_id": "...", "to_room_id": "...", "from_date": "2026-06-06", "to_date": "2026-06-07" }
-```
-
-```json
-{
-  "id": "...",
-  "room_nights": [
-    { "stay_date": "2026-06-05", "room_id": "...", "nightly_rate": 800000, "is_active": true },
-    { "stay_date": "2026-06-06", "room_id": "...", "nightly_rate": 1200000, "is_active": true }
-  ],
-  "total_room_amount": 2000000
-}
-```
-
-**Lỗi**
-
-```json
-{
-  "code": "ROOM_ALREADY_BOOKED",
-  "message": "Phòng 101 đã được đặt cho đêm 05/06.",
-  "details": { "room_id": "...", "stay_date": "2026-06-05" },
-  "trace_id": "req-7f1c"
-}
-```
-
-### 12.5 Phân trang, lọc, sắp xếp
-
-| Tham số | Ví dụ | Ghi chú |
-|---|---|---|
-| `page` | `1` | 1-based |
-| `page_size` | `20` | max 100 |
-| `sort` | `-created_at` | dấu `-` = giảm dần |
-| `q` | `Nguyễn` | tìm text |
-| `status` | `CONFIRMED` | lọc trạng thái |
-| `from` / `to` | `2026-06-01` | khoảng ngày |
-
-### 12.6 Idempotency
-
-Cơ chế duy nhất: **UNIQUE constraint ở DB**. Không dùng bảng idempotency riêng, không cache, không TTL.
-
-| Thao tác | Khóa gửi lên | Cột / DB object | Khi trùng |
-|---|---|---|---|
-| Tạo reservation (web) | `Idempotency-Key` | `reservation.idempotency_key` + `uq_reservation_idempotency` | rollback, SELECT reservation cũ, trả 200/201 |
-| Thu/hoàn tiền | `Idempotency-Key` | `payment.idempotency_key` + `uq_payment_idempotency` | trả payment cũ |
-| Tạo giao dịch cổng | `Idempotency-Key` | `payment.idempotency_key` | trả payment PENDING cũ |
-| Chứng từ ngân hàng/POS | `reference_no` | `uq_payment_reference` | `409 PAYMENT_DUPLICATE` |
-| Webhook cổng | `gateway_txn_id` | `uq_payment_gateway_txn` + `FOR UPDATE` | `200`, không đổi dữ liệu |
-
-Quy tắc:
-
-- `POST /public/reservations` **bắt buộc** gửi key; walk-in để `NULL`.
-- Khóa nằm cùng bản ghi, không TTL và không dọn riêng: retry sau bao lâu vẫn trả đúng bản ghi cũ.
-- Cùng key nhưng payload khác vẫn trả bản ghi cũ; muốn tạo mới phải dùng key mới.
-- Reservation tạo trong một transaction (customer + reservation + room-night + invoice); gặp `23505` phải rollback toàn bộ rồi mới SELECT bản cũ.
-
-### 12.7 OpenAPI
-
-- Sinh `openapi.yaml` từ decorator/DTO, commit vào repo.
-- Swagger UI ở `/docs` (chỉ bật ở môi trường dev/staging).
-- Mỗi endpoint có: summary, request schema, response schema, mã lỗi.
-- CI kiểm tra `openapi.yaml` khớp với code (spectral lint + diff).
-- Laravel là nguồn sinh chính; Spring Boot chỉ cần đủ endpoint e2e test, dùng cùng `openapi.yaml` làm hợp đồng.
+> Không duplicate spec ở đây — source of truth là code + Swagger. Quy ước chung (§12.1) và mã lỗi (§12.2) vẫn nằm trong tài liệu này vì đó là convention áp dụng cho tất cả endpoint.
 
 ---
 
